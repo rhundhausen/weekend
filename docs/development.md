@@ -251,6 +251,15 @@ Pester tests and the Worker's tests on every push and pull request.
   hand). A new city's Worker is found by itself once it is connected to its repo. Other core
   changes reach the site at the city's next build. Cloudflare skips any commit whose message contains `[skip ci]`, so leave it out of
   commits that should reach the site.
+- **When a push doesn't reach the site:** look for the "Workers Builds" check on the commit
+  (`gh api repos/<owner>/<repo>/commits/<sha>/check-runs`). No check at all, on a commit without
+  `[skip ci]`, means Cloudflare has lost its connection to the repo: the Worker's Settings > Builds
+  page shows "This project is disconnected from your Git account", and reconnecting there fixes it.
+  A new city's first data stays off the site until then. To deploy by hand in the meantime, from a
+  clean checkout of the city's `main`: in `website/`, run the core's `website/build.sh`, copy
+  `wrangler.jsonc` to a scratch file with the `build` block removed (on Windows, wrangler would
+  otherwise try to run that Linux command), and run `npx wrangler deploy -c <scratch file>`. Then
+  check that the live home page's `/data/events.<hash>.json` has the events.
 - **Local sources:** some sites turn away or time out on GitHub's servers (which run in Azure) but
   load from a home connection. Their entries in `sources.json` have `local: true`. The nightly
   ingest skips them and keeps their last fetch in the raw file, so their events stay on the site.

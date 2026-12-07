@@ -284,3 +284,11 @@ To start running an idea, give it a `name` and its adapter's fields, set `status
 
 - Showclix, TicketLeap, and Tix sell tickets for individual organizers, so there is no local list to read. Add an organizer as its own idea instead.
 - Squarespace sites: `robots.txt` disallows the `format=ical` and `format=json` URLs, so `scrape` reads event pages instead.
+  - Each event's own page carries schema.org `Event` data, so `scrapeMode: jsonld` works with an `eventLinkPattern` for the links on the list page. The list is not always at `/events`: look at the links the list page really has, such as `(?<=href=")/events/[^"?#]+`, `(?<=href=")/calendar/[^"?#]+`, or dated ones like `(?<=href=")/calendar/\d{4}/\d+/\d+/[^"?#]+`.
+  - Page titles read "Event Name - Site Name". The reader trims that ending only when it equals the entry's `displayName` (case ignored), so set `displayName` to the site's own name as its titles spell it. A site whose titles end some other way, such as "| Name | City", or whose event pages all carry the site name as the event name, can't be used.
+  - One run reads at most `maxPages` event pages (40 by default). Raise it for a busy venue.
+  - A site that draws its calendar with a script (a "calendar block") has no event links on the list page, so there is nothing to follow.
+  - Squarespace answers 429 when several of its sites are read at once from one address. Dry-run these sources one at a time.
+- ChamberMaster and GrowthZone calendars on a chamber's own domain can usually be read. Those on `business.` or `members.` hosts often answer 403, which ends the attempt.
+- BiblioCommons library calendars set a `Crawl-delay` of 120 seconds, over the limit, so they can't be read. LibCal and Eleyo (community education) calendars have no reader.
+- Meetup: a group's iCal feed sometimes answers 403 or 404 while the group page loads. That ends the attempt for that group.
