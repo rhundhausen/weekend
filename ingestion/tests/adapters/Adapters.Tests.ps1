@@ -376,6 +376,18 @@ Describe 'ics adapter with fixedVenue' {
   }
 }
 
+Describe 'ics adapter feed reuse' {
+  AfterAll { $global:WkIcsFeeds = $null }
+
+  It 'reads a feed already fetched in this run instead of requesting it again' {
+    $source = Get-TestSource 'boise-public-library'
+    $global:WkIcsFeeds = @{ $source.url = "BEGIN:VCALENDAR`r`nBEGIN:VEVENT`r`nUID:1`r`nSUMMARY:Lego Club`r`nDTSTART:20261110T230000Z`r`nLOCATION:Catalpa Room`r`nEND:VEVENT`r`nEND:VCALENDAR`r`n" }
+    $events = @(& (Join-Path $repo 'scripts' 'adapters' 'ics.ps1') -Source $source -FetchedAt $fetchedAt)
+    $events.Count | Should -Be 1
+    $events[0].title | Should -Be 'Lego Club'
+  }
+}
+
 Describe 'ics adapter with localTimeAsUtc' {
   BeforeAll {
     $source = Get-TestSource 'tamarack-resort'

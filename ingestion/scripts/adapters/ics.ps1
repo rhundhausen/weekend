@@ -20,7 +20,12 @@ param(
 . "$PSScriptRoot/../lib/Http.ps1"
 . "$PSScriptRoot/../lib/Ics.ps1"
 
-$text = if ($Response) { $Response[0] } else { Invoke-WkRequest $Source.url -Raw }
+# Several sources can read one feed, each keeping a different part of it (one library branch each,
+# by locationFilter). The feed is fetched once per run and reused, so the site gets one request.
+if (-not $global:WkIcsFeeds) { $global:WkIcsFeeds = @{} }
+$text = if ($Response) { $Response[0] }
+elseif ($global:WkIcsFeeds.ContainsKey($Source.url)) { $global:WkIcsFeeds[$Source.url] }
+else { $global:WkIcsFeeds[$Source.url] = Invoke-WkRequest $Source.url -Raw; $global:WkIcsFeeds[$Source.url] }
 if ($text -notmatch 'BEGIN:VCALENDAR') {
   throw "$($Source.name): response is not an iCalendar feed"
 }
