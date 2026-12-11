@@ -17,8 +17,9 @@
   a ChamberMaster or GrowthZone chamber calendar: the month pages list the events, and each
   event's iCal file gives its details. With scrapeMode sveltekit, they come from the calendar a
   SvelteKit chamber site embeds as page data. With scrapeMode iheart, they come from the records an
-  iHeart station's calendar page embeds as page data, kept only at addresses in the city's area. See
-  docs/sources.md.
+  iHeart station's calendar page embeds as page data, kept only at addresses in the city's area. With
+  scrapeMode vividseats, they come from the productions a Vivid Seats region page embeds as page
+  data, one page of 10 per request, kept only at venues in the city's area. See docs/sources.md.
 .PARAMETER Source
   One entry from sources.json.
 .PARAMETER FetchedAt
@@ -655,8 +656,94 @@ function Read-IHeartSource {
   }
 }
 
+function Get-VividSeatsPage {
+  # The list page's productions data, from the Next.js page data in script#__NEXT_DATA__.
+  param([int]$Page)
+
+  $html = if ($Response) {
+    if ($Page -gt $Response.Count) { return $null }
+    $Response[$Page - 1]
+  } else {
+    $builder = [UriBuilder]::new($listUri)
+    if ($Page -gt 1) { $builder.Query = "page=$Page" }
+    Get-ScrapePage $builder.Uri
+  }
+  $match = [regex]::Match($html, '(?s)<script id="__NEXT_DATA__"[^>]*>(?<d>.*?)</script>')
+  if (-not $match.Success) { throw "$($Source.name): no Vivid Seats page data on page $Page" }
+  $data = ($match.Groups['d'].Value | ConvertFrom-Json -Depth 100 -DateKind String).props.pageProps.initialProductionsData
+  if (-not $data) { throw "$($Source.name): no productions in the Vivid Seats page data on page $Page" }
+  $data
+}
+
+function Read-VividSeatsSource {
+  # A Vivid Seats region page (www.vividseats.com/geo/usa/id/boise), read with the site's
+  # permission. The server-rendered page data holds the region's productions, 10 a page, with the
+  # page count; later pages are ?page=N. Each production has name, localDate, timeTbd and dateTbd,
+  # the venue (name, address, city, state, postalCode, latitude, longitude), the performers'
+  # category and subcategories, and webPath. The region is a radius around the city, so only
+  # venues in the city's area are kept. Prices are resale prices, so they are not read.
+  $limit = if ($Source.maxPages) { [int]$Source.maxPages } else { 30 }
+  $site = $listUri.GetLeftPart('Authority')
+  $state = Get-WkStatePattern
+  $page = 1
+  $pages = 1
+  do {
+    $data = Get-VividSeatsPage $page
+    if (-not $data) { break }
+    if ($page -eq 1) {
+      $pages = [Math]::Max(1, [int]$data.numberOfPages)
+      if ($pages -gt $limit) { Write-Warning "$($Source.name): $pages pages, reading the first $limit" }
+    }
+
+    foreach ($item in @($data.items)) {
+      $title = ''
+      try {
+        $title = ConvertTo-PlainText "$($item.name)"
+        if (-not $title) { throw 'no title' }
+        if ($item.hidden -or $item.dateTbd) { continue }
+        if ($Source.excludeTitlePattern -and $title -match $Source.excludeTitlePattern) { continue }
+
+        $venue = $item.venue
+        $town = ConvertTo-PlainText "$($venue.city)"
+        $city = Get-IHeartCity "$town, $($venue.state) $($venue.postalCode)"
+        if (-not $city) { continue }
+
+        # localDate is the wall-clock time the site shows ("2026-12-11T19:30:00-07:00[America/Denver]").
+        # Its offset and utcDate are skipped: some venues are filed in the wrong zone (Boise Little
+        # Theater as US/Pacific), which moves utcDate an hour while the shown time stays right.
+        $wall = [regex]::Match("$($item.localDate)", '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}')
+        if (-not $wall.Success) { throw "unreadable date '$($item.localDate)'" }
+        $start = ConvertTo-LocalTime ([DateTime]::ParseExact($wall.Value, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))
+        if ($start.Substring(0, 10) -lt $today) { continue }
+        $allDay = [bool]$item.timeTbd
+        if ($allDay) { $start = $start.Substring(0, 10) }
+
+        # Venue names can end with the state or town ("Egyptian Theatre - ID", "The Comedy Lounge -
+        # Boise"), which other sources leave out.
+        $venueName = (ConvertTo-PlainText "$($venue.name)") -replace "\s+-\s+(?:$state|$([regex]::Escape($town)))$", ''
+        $labels = @(@($item.performers) | Select-Object -First 1 | ForEach-Object {
+            $_.category.name
+            @($_.category.subCategories) | ForEach-Object { $_.name }
+          } | Where-Object { $_ })
+        $url = "$site$($item.webPath)"
+
+        New-WkEvent -Title $title -Start $start -AllDay:$allDay `
+          -Venue ($venueName ? $venueName : $Source.venue) -VenueKey ($venueName ? (Get-VenueKey $venueName) : $Source.venueKey) `
+          -City $city -Category $Source.category -InferCategory:([bool]$Source.inferCategory) -Labels $labels -Url $url `
+          -Latitude (ConvertTo-WkCoordinate $venue.latitude) -Longitude (ConvertTo-WkCoordinate $venue.longitude) `
+          -Address (ConvertTo-WkAddressLine -Street $venue.address1 -Town $town -State $venue.state -Zip $venue.postalCode) `
+          -Sources @(@{ name = $Source.name; url = $url; fetchedAt = $FetchedAt })
+      } catch {
+        Write-Warning "$($Source.name): skipping '$title': $_"
+      }
+    }
+    $page++
+  } while ($page -le [Math]::Min($pages, $limit))
+}
+
 switch ($Source.scrapeMode) {
   'iheart' { Read-IHeartSource }
+  'vividseats' { Read-VividSeatsSource }
   'jsonld' { Read-JsonLdSource }
   'cards' { Read-CardsSource }
   'calendarapp' { Read-CalendarAppSource }

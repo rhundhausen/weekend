@@ -849,3 +849,97 @@ Describe 'scrape adapter, iheart (a station calendar)' {
     { & $adapter -Source (Get-TestSource 'test-iheart') -FetchedAt $fetchedAt -Response '<html></html>' } | Should -Throw '*no iHeart page data*'
   }
 }
+
+Describe 'scrape adapter, vividseats (a region page)' {
+  BeforeAll {
+    $script:vividSource = Get-TestSource 'test-vividseats'
+    $script:vividPages = @((Get-Fixture 'vividseats-p1.html'), (Get-Fixture 'vividseats-p2.html'))
+    $events = @(& $adapter -Source $vividSource -FetchedAt $fetchedAt -Response $vividPages)
+    $byTitle = @{}
+    $events | ForEach-Object { $byTitle[$_.title] = $_ }
+  }
+
+  It 'reads every page, keeping only upcoming, dated, listed events in the city' {
+    $events.title | Should -Be @('Foy Vance', 'Daniel Eachus', 'Holiday Lights', 'Rodeo Night', 'A Little Princess')
+  }
+
+  It 'skips a venue in another state, even in a town of the same name' {
+    $events.title | Should -Not -Contain 'A Celtic Christmas'
+    $events.title | Should -Not -Contain 'Lost in Christmas'
+  }
+
+  It 'reads only the productions list, not the other lists on the page' {
+    $events.title | Should -Not -Contain 'Top Pick Only'
+  }
+
+  It 'reads the start the site shows in the city time zone' {
+    $byTitle['Foy Vance'].start | Should -Be '2026-11-20T20:00:00-07:00'
+    $byTitle['Foy Vance'].allDay | Should -BeFalse
+  }
+
+  It 'keeps the shown time at a venue filed in the wrong time zone' {
+    $byTitle['A Little Princess'].start | Should -Be '2026-12-11T19:30:00-07:00'
+  }
+
+  It 'reads an event whose time is to be announced as all-day' {
+    $byTitle['Holiday Lights'].start | Should -Be '2026-12-05'
+    $byTitle['Holiday Lights'].allDay | Should -BeTrue
+  }
+
+  It 'takes the venue from the production, without a state or town suffix' {
+    $byTitle['Daniel Eachus'].venue | Should -Be 'The Comedy Lounge'
+    # The fixture city's venue aliases then name the venue as the other sources do.
+    $byTitle['Foy Vance'].venue | Should -Be 'Knitting Factory'
+    $byTitle['Holiday Lights'].venue | Should -Be 'The Egyptian Theatre'
+  }
+
+  It 'places an unknown town by its ZIP code' {
+    $byTitle['Rodeo Night'].city | Should -Be 'Eagle'
+  }
+
+  It 'links the production page and stores no price' {
+    $byTitle['Foy Vance'].url | Should -Be 'https://www.vividseats.com/foy-vance-tickets/production/101'
+    $byTitle['Foy Vance'].PSObject.Properties.Name | Should -Not -Contain 'costTier'
+    $byTitle['Foy Vance'].PSObject.Properties.Name | Should -Not -Contain 'description'
+  }
+
+  It 'infers the category from the performer category' {
+    $byTitle['Foy Vance'].category | Should -Be 'music'
+    $byTitle['Daniel Eachus'].category | Should -Not -Be 'music'
+  }
+
+  It 'skips titles matching excludeTitlePattern' {
+    $events.title | Should -Not -Contain 'Parking Pass - Foy Vance'
+  }
+
+  It 'stops at maxPages, with a warning' {
+    $limited = $vividSource | Select-Object *
+    $limited | Add-Member -NotePropertyName maxPages -NotePropertyValue 1 -Force
+    $warnings = $null
+    $some = @(& $adapter -Source $limited -FetchedAt $fetchedAt -Response $vividPages -WarningVariable warnings -WarningAction SilentlyContinue)
+    $some.title | Should -Not -Contain 'Rodeo Night'
+    "$warnings" | Should -Match '2 pages, reading the first 1'
+  }
+
+  It 'asks for later pages with ?page=N, 1 second apart' {
+    $global:WkScrapeRequests = [Collections.Generic.List[string]]::new()
+    Mock Invoke-WebRequest {
+      $global:WkScrapeRequests.Add("$Uri")
+      if ("$Uri" -like '*/robots.txt') { New-FakeResponse 200 "User-agent: *`nDisallow: /account*" }
+      elseif ("$Uri" -like '*page=2') { New-FakeResponse 200 $vividPages[1] }
+      else { New-FakeResponse 200 $vividPages[0] }
+    }
+    Mock Start-Sleep {}
+    $fetched = @(& $adapter -Source $vividSource -FetchedAt $fetchedAt)
+    $global:WkScrapeRequests | Should -Be @(
+      'https://www.vividseats.com/robots.txt',
+      'https://www.vividseats.com/geo/usa/id/boise',
+      'https://www.vividseats.com/geo/usa/id/boise?page=2')
+    $fetched.Count | Should -Be 5
+    Should -Invoke Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 1 }
+  }
+
+  It 'fails when the page has no Vivid Seats page data' {
+    { & $adapter -Source $vividSource -FetchedAt $fetchedAt -Response '<html></html>' } | Should -Throw '*no Vivid Seats page data*'
+  }
+}
